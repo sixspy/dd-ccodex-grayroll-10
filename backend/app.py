@@ -1,9 +1,9 @@
 """灰度发布台 — FastAPI 入口。"""
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from audit_svc import router as audit_router
@@ -17,6 +17,7 @@ from evaluate_svc import router as evaluate_router
 from flags_svc import router as flags_router
 from history_svc import router as history_router
 from kill_svc import router as kill_router
+from kindgate import GateRejected
 from locks import router as locks_router
 from overrides_svc import router as overrides_router
 from releases_svc import router as releases_router
@@ -36,6 +37,28 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(GateRejected)
+async def _gate_rejected_handler(_request: Request, exc: GateRejected):
+    # 顶层就给出 ok/releasable/code，detail 保留字符串以兼容既有前端 api.js
+    payload = {
+        "ok": False,
+        "code": exc.code,
+        "message": exc.message,
+        "detail": exc.message,
+    }
+    verdict = exc.verdict or {}
+    for key in (
+        "releasable", "can_release", "passable", "blocked", "kind_mixed",
+        "mixed", "kind_consistent", "consistent", "cross_env_consistent",
+        "reason", "flag_id", "lock_key", "kinds",
+    ):
+        if key in verdict:
+            payload[key] = verdict[key]
+    if "conflicts" in verdict:
+        payload["conflicts"] = verdict["conflicts"]
+    return JSONResponse(status_code=exc.status_code, content=payload)
 
 for r in (
     auth_router,

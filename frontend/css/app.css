@@ -76,6 +76,13 @@ label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 
 }
 .pill.warn { background: rgba(240,180,41,0.15); color: var(--warn); }
 .pill.danger { background: rgba(240,113,120,0.15); color: var(--danger); }
+.pill.ok { background: rgba(123,216,143,0.16); color: var(--ok); }
+.kind-bad { color: var(--danger); font-weight: 700; }
+.kind-ok { color: var(--ok); }
+tr.row-blocked { background: rgba(240,113,120,0.06); }
+.gate-box { border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem 0.9rem; margin: 0.6rem 0; }
+.gate-box.blocked { border-color: rgba(240,113,120,0.5); background: rgba(240,113,120,0.07); }
+.gate-box.passed { border-color: rgba(123,216,143,0.45); background: rgba(123,216,143,0.06); }
 .err { color: var(--danger); font-size: 0.86rem; margin-top: 0.45rem; }
 pre, code { font-family: var(--mono); }
 pre {

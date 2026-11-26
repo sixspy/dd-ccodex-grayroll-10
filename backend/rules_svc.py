@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from audit_svc import write_audit, write_history
 from auth import current_user, require_writer
 from db import connect
+from kindgate import gate_verdict, kind_consistency
 from locks import acquire, release
 from policies import assert_flag_publishable, assert_not_killed_or_allow_kill, describe_path
 from validators import require_int, require_percent, require_rule_kind
@@ -24,6 +25,19 @@ class ShadowBindIn(BaseModel):
     cohort_id: int | None = None
 
 
+@router.get("/kind-consistency")
+def get_kind_consistency(flag_id: int, authorization: str | None = Header(default=None)):
+    """规则 kind 跨风险级一致性 + 放行标记联查结果。"""
+    current_user(authorization)
+    fid = require_int(flag_id, "开关", 1)
+    with connect() as conn:
+        if not conn.execute("SELECT 1 FROM flags WHERE id=?", (fid,)).fetchone():
+            from fastapi import HTTPException
+
+            raise HTTPException(404, detail="开关不存在")
+        return gate_verdict(conn, fid)
+
+
 @router.get("")
 def list_rules(authorization: str | None = Header(default=None)):
     current_user(authorization)
@@ -32,7 +46,7 @@ def list_rules(authorization: str | None = Header(default=None)):
             dict(r)
             for r in conn.execute(
                 """
-                SELECT r.*, f.key AS flag_key, e.code AS env_code
+                SELECT r.*, f.key AS flag_key, e.code AS env_code, e.risk_level
                 FROM flag_rules r
                 JOIN flags f ON f.id=r.flag_id
                 JOIN environments e ON e.id=r.env_id
@@ -47,7 +61,28 @@ def list_rules(authorization: str | None = Header(default=None)):
                 "SELECT * FROM rule_shadows ORDER BY id DESC"
             ).fetchall()
         ]
-    return {"official": official, "shadows": shadows}
+        # grayroll-10：按 flag 汇总 kind 一致性，并回标到每条正式规则
+        reports: dict[int, dict] = {}
+        for r in official:
+            fid = r["flag_id"]
+            if fid not in reports:
+                reports[fid] = kind_consistency(conn, fid)
+            verdict = reports[fid]
+            r["kind_mixed"] = verdict["kind_mixed"]
+            r["kind_consistent"] = verdict["kind_consistent"]
+            r["releasable"] = verdict["releasable"]
+        kind_reports = [
+            {
+                "flag_id": fid,
+                "kinds": v["kinds"],
+                "kind_mixed": v["kind_mixed"],
+                "kind_consistent": v["kind_consistent"],
+                "releasable": v["releasable"],
+                "conflicts": v["kind_conflicts"],
+            }
+            for fid, v in sorted(reports.items())
+        ]
+    return {"official": official, "shadows": shadows, "kind_reports": kind_reports}
 
 
 @router.post("/shadow-bind")

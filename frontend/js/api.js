@@ -11,7 +11,18 @@ export async function api(path, opts = {}) {
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
   if (!res.ok) {
     const detail = (data && (data.detail || data.message)) || res.statusText;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    let msg;
+    if (typeof detail === "string") msg = detail;
+    else if (detail && typeof detail === "object") msg = detail.message || detail.code || JSON.stringify(detail);
+    else msg = res.statusText;
+    if (data && data.code && msg !== data.code && !msg.includes(data.code)) {
+      // 保留错误码线索，但主信息用可读 message
+      const err = new Error(msg);
+      err.code = data.code; err.payload = data; throw err;
+    }
+    const err = new Error(msg);
+    if (data && typeof data === "object") err.payload = data;
+    throw err;
   }
   return data;
 }

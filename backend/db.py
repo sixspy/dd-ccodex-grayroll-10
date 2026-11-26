@@ -23,9 +23,11 @@ PRODUCT_META = {
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    # 库位置保持 data/app.db 不变；仅加长锁等待，支撑对比放行写口并发决斗
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=8000")
     return conn
 
 
@@ -162,6 +164,18 @@ CREATE TABLE IF NOT EXISTS contention_marks(
   loser TEXT NOT NULL,
   winner TEXT NOT NULL,
   created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS compare_gate_marks(
+  id INTEGER PRIMARY KEY,
+  flag_id INTEGER NOT NULL REFERENCES flags(id),
+  env_id INTEGER REFERENCES environments(id),
+  verdict TEXT NOT NULL DEFAULT 'pass',
+  releasable INTEGER NOT NULL DEFAULT 1,
+  kind TEXT NOT NULL DEFAULT '',
+  kind_count INTEGER NOT NULL DEFAULT 1,
+  summary TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  created_by TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS rollout_schedules(
   id INTEGER PRIMARY KEY,

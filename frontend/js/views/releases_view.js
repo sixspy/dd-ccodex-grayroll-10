@@ -2,22 +2,26 @@ import { api } from "../api.js";
 const { ref, onMounted } = Vue;
 export const ReleasesView = {
   setup() {
-    const official = ref([]); const shadows = ref([]);
+    const official = ref([]); const shadows = ref([]); const warnings = ref([]);
     const form = ref({
-      flag_id: 3, env_id: 1, kind: "percent", percent: 30, cohort_id: null,
-      summary: "开发环境三成灰度试跑", use_shadow: false,
+      flag_id: 5, env_id: 3, kind: "percent", percent: 10, cohort_id: null,
+      summary: "对齐跨环境 kind 后发布生产", use_shadow: false,
     });
-    const err = ref(""); const msg = ref("");
+    const err = ref(""); const msg = ref(""); const gate = ref(null);
     async function reload() {
       const res = await api("/api/releases");
-      official.value = res.official || []; shadows.value = res.shadows || [];
+      official.value = res.official || [];
+      shadows.value = res.shadows || [];
+      warnings.value = res.kind_warnings || [];
     }
     async function publish() {
-      err.value = ""; msg.value = "";
+      err.value = ""; msg.value = ""; gate.value = null;
       try {
         const body = { ...form.value, cohort_id: form.value.cohort_id || null };
         const res = await api("/api/releases/publish", { method: "POST", body: JSON.stringify(body) });
-        msg.value = `已提交：${res.mode}`; await reload();
+        msg.value = `已提交：${res.mode} v${res.version || ""}`;
+        gate.value = { releasable: res.releasable, kind_mixed: res.kind_mixed, kind_consistent: res.kind_consistent };
+        await reload();
       } catch (e) { err.value = e.message || String(e); }
     }
     async function promote(id) {
@@ -26,13 +30,13 @@ export const ReleasesView = {
       catch (e) { err.value = e.message || String(e); }
     }
     onMounted(reload);
-    return { official, shadows, form, err, msg, publish, promote, reload };
+    return { official, shadows, warnings, form, err, msg, gate, publish, promote, reload };
   },
   template: `
   <div class="grid">
     <div class="panel span-5">
       <h2>发布生效</h2>
-      <p class="hint">默认甲路径：同事务写正式配置并升版本。勾选影子则走乙路径。</p>
+      <p class="hint">默认甲路径：同事务写正式配置并升版本。勾选影子则走乙路径。重新发布可把分裂的 kind 修齐，发布响应会回带实时放行裁决。</p>
       <div class="field"><label>开关ID</label><input type="number" v-model.number="form.flag_id" /></div>
       <div class="field"><label>环境ID</label><input type="number" v-model.number="form.env_id" /></div>
       <div class="field"><label>类型</label>
@@ -42,8 +46,21 @@ export const ReleasesView = {
       <div class="field"><label>说明</label><textarea v-model="form.summary" rows="2"></textarea></div>
       <div class="field"><label><input type="checkbox" v-model="form.use_shadow" /> 使用影子草案</label></div>
       <button class="btn" @click="publish">提交发布</button>
-      <p class="muted" v-if="msg">{{ msg }}</p>
+      <p class="muted" v-if="msg" style="color:var(--ok)">{{ msg }}</p>
+      <div v-if="gate" style="margin:0.4rem 0">
+        <span class="pill" :class="gate.releasable ? 'ok' : 'danger'">
+          {{ gate.releasable ? 'kind 已一致 · 对比可放行' : (gate.kind_mixed ? 'kind 仍混用 · 对比不可放行' : '暂不可放行') }}
+        </span>
+      </div>
       <div class="err" v-if="err">{{ err }}</div>
+
+      <h2 style="margin-top:1rem">跨环境 kind 混用告警</h2>
+      <div v-if="!warnings.length" class="muted">无混用开关。</div>
+      <div v-for="w in warnings" :key="w.flag_id" class="gate-box blocked">
+        <span class="pill danger">不可放行</span>
+        <strong style="margin-left:0.4rem">{{ w.flag_key }}</strong>
+        <div class="muted" style="margin-top:0.2rem">{{ (w.kinds||[]).join(" / ") }}</div>
+      </div>
     </div>
     <div class="panel span-7">
       <h2>正式发布</h2>

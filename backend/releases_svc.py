@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from audit_svc import write_audit, write_history
 from auth import current_user, require_writer
 from db import connect
+from kindgate import gate_verdict, kind_consistency
 from locks import acquire, release
 from policies import assert_flag_publishable, assert_not_killed_or_allow_kill, describe_path
 from validators import require_int, require_percent, require_rule_kind, require_str
@@ -44,7 +45,23 @@ def list_releases(authorization: str | None = Header(default=None)):
             ).fetchall()
         ]
         shadows = [dict(r) for r in conn.execute("SELECT * FROM release_shadows ORDER BY id DESC").fetchall()]
-    return {"official": official, "shadows": shadows}
+        # grayroll-10：发布页必须能看到哪些开关正处于跨风险 kind 混用、不可放行
+        flag_ids = [r["flag_id"] for r in conn.execute(
+            "SELECT DISTINCT flag_id FROM flag_rules WHERE official=1"
+        ).fetchall()]
+        kind_warnings = []
+        for fid in flag_ids:
+            verdict = kind_consistency(conn, fid)
+            if verdict["kind_mixed"]:
+                fl = conn.execute("SELECT key FROM flags WHERE id=?", (fid,)).fetchone()
+                kind_warnings.append({
+                    "flag_id": fid,
+                    "flag_key": fl["key"] if fl else None,
+                    "kinds": verdict["kinds"],
+                    "releasable": False,
+                    "conflicts": verdict["kind_conflicts"],
+                })
+    return {"official": official, "shadows": shadows, "kind_warnings": kind_warnings}
 
 
 @router.post("/publish")
@@ -107,7 +124,19 @@ def publish(body: PublishIn, authorization: str | None = Header(default=None)):
             write_audit(conn, user["username"], "publish", "release", rid, describe_path("release", False))
             write_history(conn, user["username"], "publish", f"v{ver} {summary}", flag_id=fid, env_id=eid)
             conn.commit()
-            return {"mode": "official", "id": rid, "version": ver, "path": describe_path("release", False)}
+            # 发布本身不被跨环境 kind 检查阻断（否则无法通过重新发布来修齐）；
+            # 但响应必须回带实时放行裁决，供发布页判断现在是否可走对比放行。
+            kind_gate = gate_verdict(conn, fid)
+            return {
+                "mode": "official",
+                "id": rid,
+                "version": ver,
+                "path": describe_path("release", False),
+                "releasable": kind_gate["releasable"],
+                "kind_mixed": kind_gate["kind_mixed"],
+                "kind_consistent": kind_gate["kind_consistent"],
+                "kind_gate": kind_gate,
+            }
         finally:
             release(conn, key, user["username"])
             conn.commit()
